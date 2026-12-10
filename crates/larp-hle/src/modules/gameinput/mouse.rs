@@ -6,7 +6,10 @@
 //! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`LARP_WHEEL_SENS`, `LARP_WHEEL_SCROLL_INVERT`)
 //! - Natural PC action-game keybinds + customizable `controls.ini` beside `larp`
 //! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
-//!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
+//!   auto release on focus loss, `F10` menu open, `Alt+Tab`, or the `free_mouse` key
+//! - `free_mouse` (Insert by default, `controls.ini`) hands the pointer to a menu
+//!   drawn over the game by a mod and keeps it there, clicks included, until the
+//!   key is pressed again: the mod cannot undo a hidden cursor or a centre lock
 //! - In gamepad-only mode, hide the OS cursor only over the client area while
 //!   the game window is foreground; keep title-bar and resize cursors visible
 //! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
@@ -177,6 +180,11 @@ const MENU_CAP_IDLE: u8 = 0;
 const MENU_CAP_F10_PENDING: u8 = 1;
 const MENU_CAP_OPEN: u8 = 2;
 static MENU_CAPTURE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(MENU_CAP_IDLE);
+
+/// The player handed the pointer to something else (an overlay's menu) with
+/// the `free_mouse` key: no click takes the mouse back for the camera until
+/// the key is pressed again, or the window loses focus.
+static FREE_MOUSE: AtomicBool = AtomicBool::new(false);
 /// True while the player holds `right_stick_mouse` (default Alt) under
 /// `LARP_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
 static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -430,6 +438,13 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         default_text: "none",
     },
     ControlMeta {
+        key: "free_mouse",
+        aliases: &["freemouse"],
+        label: "Free the mouse (overlay / mod menus)",
+        about: "Hands the pointer to a menu a mod draws over the game: the camera's centre lock and the hidden cursor are released and clicks go to the overlay. Press it again to take the mouse back.",
+        default_text: "INSERT",
+    },
+    ControlMeta {
         key: "left_stick_drag",
         aliases: &[],
         label: "Puzzle drag: left stick (hold)",
@@ -604,6 +619,10 @@ struct Bindings {
     right_drag_vks: Vec<u8>,
     /// Pilot-seat keys. None by default.
     flight: FlightBinds,
+    /// The key that hands the pointer to an overlay (`free_mouse` in
+    /// `controls.ini`; Insert by default): it lets go of the camera's capture,
+    /// shows the cursor, and keeps the mouse until the key is pressed again.
+    free_mouse_vk: u8,
 }
 
 fn parse_vk(name: &str) -> Option<u8> {
@@ -1013,6 +1032,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         headlights_vks: optional_keys(&["headlights"]),
         left_drag_vks: optional_keys(&["left_stick_drag"]),
         right_drag_vks: optional_keys(&["right_stick_drag"]),
+        free_mouse_vk: single_key(&["free_mouse", "freemouse"], 0x2D),
         flight: FlightBinds {
             throttle_up: optional_keys(&["flight_throttle_up", "flightthrottleup"]),
             throttle_down: optional_keys(&["flight_throttle_down", "flightthrottledown"]),
@@ -1694,6 +1714,7 @@ const CLASSIC_PRESET: &[(&str, &str)] = &[
     // Q in a vehicle -> D-pad Left (radio on foot; indicator / vehicle menu at the wheel).
     ("radio_wheel", "Q"),
     ("headlights", "H"),
+    ("free_mouse", "INSERT"),
     // Added after the profile shipped (see `PRESET_ADDITIONS`): puzzle drag
     // on the mouse's side buttons, and classic PC flight keys (pilot seat only).
     ("left_stick_drag", "MOUSE4"),
@@ -2727,6 +2748,7 @@ pub fn handle_window_message(
         || MENU_CAPTURE.load(Ordering::Relaxed) == MENU_CAP_OPEN)
         && matches!(message, wm::WM_MOUSEMOVE | wm::WM_INPUT)
         && !menu_open
+        && !FREE_MOUSE.load(Ordering::Relaxed)
         && owns_window_focus(capture_hwnd(), raw_input_hwnd(), target)
         && set_capture(hwnd, true)
     {
@@ -2767,6 +2789,7 @@ pub fn handle_window_message(
             if owns_window_focus(capture_hwnd(), raw_input_hwnd(), target) {
                 MAP_RELEASED.store(false, Ordering::Relaxed);
                 MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+                FREE_MOUSE.store(false, Ordering::Relaxed);
                 crate::mapmouse::on_focus_lost();
                 set_capture(hwnd, false);
             }
@@ -2777,6 +2800,7 @@ pub fn handle_window_message(
                 if owns_window_focus(capture_hwnd(), raw_input_hwnd(), target) {
                     MAP_RELEASED.store(false, Ordering::Relaxed);
                     MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+                    FREE_MOUSE.store(false, Ordering::Relaxed);
                     crate::mapmouse::on_focus_lost();
                     set_capture(hwnd, false);
                 }
@@ -2800,13 +2824,17 @@ pub fn handle_window_message(
             if target != 0 && owns_focus {
                 MAP_RELEASED.store(false, Ordering::Relaxed);
                 MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+                FREE_MOUSE.store(false, Ordering::Relaxed);
                 crate::mapmouse::on_focus_lost();
                 set_capture(hwnd, false);
             }
             false
         }
         wm::WM_LBUTTONDOWN => {
-            if menu_open || REBIND_CAPTURING.load(Ordering::Relaxed) {
+            if menu_open
+                || REBIND_CAPTURING.load(Ordering::Relaxed)
+                || FREE_MOUSE.load(Ordering::Relaxed)
+            {
                 return false;
             }
             if !owns_capture(target) {
@@ -2931,6 +2959,7 @@ pub fn handle_window_message(
                             return true;
                         }
                     } else if set_capture(hwnd, true) {
+                        FREE_MOUSE.store(false, Ordering::Relaxed);
                         MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
                         return true;
                     }
@@ -2939,6 +2968,25 @@ pub fn handle_window_message(
                 {
                     let next = crate::vehicle::cycle_auto_center();
                     let _ = set_vehicle_auto_center_mode(next);
+                    return true;
+                } else if wparam == usize::from(load_config().free_mouse_vk) {
+                    // The pointer is an overlay's until the key is pressed
+                    // again: no click takes the mouse back meanwhile.
+                    let on = !FREE_MOUSE.fetch_xor(true, Ordering::SeqCst);
+                    if on {
+                        if owns_capture(target) {
+                            set_capture(hwnd, false);
+                        }
+                        tracing::info!(
+                            key = vk_name(wparam as u8),
+                            "mouse: free mouse on, the pointer is an overlay's until the key is pressed again"
+                        );
+                    } else {
+                        tracing::info!("mouse: free mouse off");
+                        if !is_captured() {
+                            set_capture(hwnd, true);
+                        }
+                    }
                     return true;
                 } else if owns_capture(target) {
                     if wparam == 0xDB /* '[' */ {
@@ -4349,6 +4397,7 @@ mod tests {
             headlights_vks: Vec::new(),
             left_drag_vks: Vec::new(),
             right_drag_vks: Vec::new(),
+            free_mouse_vk: 0x2D,
             flight: FlightBinds::default(),
         }
     }
@@ -5068,6 +5117,7 @@ mod tests {
         map_released: bool,
         menu_open: bool,
         menu_capture: u8,
+        free_mouse: bool,
         mouse_buttons: u32,
         right_stick_mouse_active: bool,
         raw_dx: i32,
@@ -5096,6 +5146,7 @@ mod tests {
                 map_released: MAP_RELEASED.load(Ordering::Relaxed),
                 menu_open: crate::settings::is_open(),
                 menu_capture: MENU_CAPTURE.load(Ordering::Relaxed),
+                free_mouse: FREE_MOUSE.load(Ordering::Relaxed),
                 mouse_buttons: MOUSE_BUTTONS.load(Ordering::Relaxed),
                 right_stick_mouse_active: RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed),
                 raw_dx: RAW_DX.load(Ordering::Relaxed),
@@ -5107,6 +5158,7 @@ mod tests {
             MAP_RELEASED.store(false, Ordering::Relaxed);
             crate::settings::set_menu_open_for_test(false);
             MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+            FREE_MOUSE.store(false, Ordering::Relaxed);
             CAPTURED.store(false, Ordering::Relaxed);
             *RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner()) = 0;
             CAPTURE_HWND.store(0, Ordering::Relaxed);
@@ -5128,6 +5180,7 @@ mod tests {
                 let _ = larp_gpu::on_presenter_message(self.prev_presenter_handler);
             }
             CAPTURED.store(self.captured, Ordering::Relaxed);
+            FREE_MOUSE.store(self.free_mouse, Ordering::Relaxed);
             *RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner()) = self.raw_input_hwnd;
             CAPTURE_HWND.store(self.capture_hwnd, Ordering::Relaxed);
             set_thread_hidden_by_hwnd_for_test(self.thread_hidden_by_hwnd);
@@ -6035,6 +6088,51 @@ mod tests {
         discard_motion();
         assert!(!RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed));
         assert_eq!(*DRAG.lock().unwrap_or_else(|e| e.into_inner()), DragSticks::default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn free_mouse_lets_go_and_a_click_does_not_take_it_back() {
+        use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+        let _guard = MOUSE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _mock = MockOsGuard::install();
+        let _reset = CaptureStateReset::save_and_reset(false);
+
+        const TEST_RAW: usize = 0x1001;
+        let hwnd = TEST_RAW as windows_sys::Win32::Foundation::HWND;
+        assert!(set_capture(hwnd, true));
+        let _ = MockOsGuard::take_ops();
+
+        // The key lets go of the camera: the pointer is shown and let out of
+        // the centre lock, which is what an overlay's menu needs.
+        assert!(handle_window_message(hwnd, wm::WM_KEYDOWN, 0x2D, 0));
+        assert!(!mouse_captured());
+        assert_eq!(
+            MockOsGuard::take_ops(),
+            vec![MockOsOp::Unclip, MockOsOp::ShowCursor]
+        );
+
+        // The click that follows belongs to the overlay, not to the camera.
+        assert!(!handle_window_message(hwnd, wm::WM_LBUTTONDOWN, 1, 0));
+        assert!(!mouse_captured());
+        assert!(MockOsGuard::take_ops().is_empty());
+
+        // Motion does not take it back either.
+        assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
+        assert!(!mouse_captured());
+
+        // Pressing the key again gives the camera its mouse back.
+        assert!(handle_window_message(hwnd, wm::WM_KEYDOWN, 0x2D, 0));
+        assert!(mouse_captured());
+
+        // Insert is the key unless controls.ini names another.
+        assert_eq!(build_bindings(&HashMap::new()).free_mouse_vk, 0x2D);
+        let mut entries = HashMap::new();
+        entries.insert("free_mouse".to_owned(), "F7".to_owned());
+        assert_eq!(build_bindings(&entries).free_mouse_vk, 0x76);
     }
 
     #[test]

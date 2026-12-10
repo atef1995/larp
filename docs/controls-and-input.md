@@ -63,6 +63,12 @@ When a puzzle shows the **R** stick icon, hold **R** or **Mouse5** and move the 
 
 Classic PC uses **Mouse4** for left-stick puzzles. Both drag bindings are editable in F10 or with `left_stick_drag` and `right_stick_drag`. The camera pauses during a drag. With both held, the mouse moves only the stick whose key was pressed last and the other stays where it was left, so two-stick puzzles such as hotwiring are set one stick at a time. `stick_drag_range` (default 400 mouse counts) sets how far you move the mouse to reach the edge of the stick's range.
 
+### Handing the mouse to a menu drawn over the game
+
+While the mouse is captured for camera look, the pointer is centre-locked and the cursor is hidden, which is what makes raw mouse look steady at the window edges. A mod's menu drawn over the game opens on its own key (Backspace, in the case of the MFG Unlocker) and then finds a pointer that neither moves nor appears, because nothing in the game can undo a hidden cursor.
+
+Press **`Insert`** (`free_mouse` in `controls.ini`, rebindable or `none`) to hand it over: larp lets go of the camera, unhooks the centre lock, shows the cursor and keeps the mouse for the overlay, so clicks go to the overlay instead of taking the camera back. Press it again to take the mouse back, or Alt-Tab away and back, which does the same. The frame rate panel (`F9`) shows neither state; the log line is `mouse: free mouse on`.
+
 ### Customizing Keybinds & Sensitivity (`controls.ini`)
 `controls.ini` is **optional** (defaults work automatically without creating it). To customize bindings or sensitivity:
 1. Copy [`docs/controls.example.ini`](controls.example.ini) into your main **`Larp\`** folder and rename it to **`controls.ini`** (next to `options.ini`).
